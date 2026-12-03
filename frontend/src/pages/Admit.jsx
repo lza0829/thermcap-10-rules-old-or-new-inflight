@@ -32,7 +32,9 @@ export default function Admit() {
         <div className="card">
           <h2>最近回执</h2>
           <div className={String(last.结果).startsWith("成功") ? "ok" : "bad"}>{last.结果}</div>
-          <div className="muted">档位 {last.档位} · 预算余 {last.预算余}</div>
+          <div className="muted">
+            档位 {last.档位} · 预算余 {last.预算余} · 听法 <span data-testid="last-voice">{last.听法 ?? "-"}</span>
+          </div>
         </div>
       )}
       <div className="card" style={{ marginTop: 12 }}>
@@ -47,10 +49,10 @@ export default function Admit() {
       <div className="card" style={{ marginTop: 12 }}>
         <h2>回执列表</h2>
         <table>
-          <thead><tr><th>结果</th><th>载荷</th><th>所见档</th><th>预算后</th><th>时间</th></tr></thead>
+          <thead><tr><th>结果</th><th>载荷</th><th>所见档</th><th>听法</th><th>预算后</th><th>时间</th></tr></thead>
           <tbody>
             {(data?.回执 || []).map((r) => (
-              <tr key={r.id}><td>{r.result}</td><td>{r.payload}</td><td>{r.tier_seen}</td><td>{r.budget_after}</td><td>{r.at}</td></tr>
+              <tr key={r.id}><td>{r.result}</td><td>{r.payload}</td><td>{r.tier_seen}</td><td>{r.voice_seen || "-"}</td><td>{r.budget_after}</td><td>{r.at}</td></tr>
             ))}
           </tbody>
         </table>

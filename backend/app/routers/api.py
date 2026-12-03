@@ -26,6 +26,9 @@ class RulesIn(BaseModel):
     cool_seconds: int | None = None
     write_cost: int | None = None
     frozen: str | None = None
+    up_rule_voice: str | None = None
+    # 升档阈改写这一拍希望听哪种（仅回显/校验用，不传则沿温规已存听法）
+    expect_voice: str | None = None
 
 
 class TierIn(BaseModel):
@@ -114,13 +117,13 @@ def do_write(body: WriteIn):
             )
             left = left2
         conn.execute(
-            "INSERT INTO write_log(board_id, payload, result, tier_seen, budget_after, at) "
-            "VALUES (?,?,?,?,?,?)",
-            (bid, body.payload, result, tier, left if result.startswith("成功") else left, now()),
+            "INSERT INTO write_log(board_id, payload, result, tier_seen, voice_seen, budget_after, at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (bid, body.payload, result, tier, th.get_voice(conn), left if result.startswith("成功") else left, now()),
         )
-        th.add_event(conn, bid, "许写", f"{result}|{body.payload}")
+        th.add_event(conn, bid, "许写", f"{result}|{body.payload}|听法={th.get_voice(conn)}")
         th.refresh_verify(conn, bid)
-        return {"结果": result, "档位": tier, "预算余": left}
+        return {"结果": result, "档位": tier, "预算余": left, "听法": th.get_voice(conn)}
 
 
 @router.get("/负载")
@@ -254,22 +257,48 @@ def set_rules(body: RulesIn):
         cur = th.get_rules(conn)
         if cur and cur["frozen"] == "是" and body.frozen != "否":
             # allow unfreeze
-            if body.up_celsius is not None or body.down_celsius is not None or body.cool_seconds is not None or body.write_cost is not None:
+            if body.up_celsius is not None or body.down_celsius is not None or body.cool_seconds is not None or body.write_cost is not None or body.up_rule_voice is not None:
                 raise HTTPException(400, "冻结中拒改阈值")
+        if body.up_rule_voice is not None and body.up_rule_voice not in th.VOICES:
+            raise HTTPException(400, "未知听法")
+        if body.expect_voice is not None and body.expect_voice not in th.VOICES:
+            raise HTTPException(400, "未知预期听法")
+        bid = th.active_board_id(conn)
+        voice = body.up_rule_voice if body.up_rule_voice is not None else th.get_voice(conn)
+        if body.expect_voice is not None and body.expect_voice != voice:
+            raise HTTPException(400, f"预期听法{body.expect_voice}与温规听法{voice}不符")
+        # 改前拓印：抄剩余、旧升档阈、档名、最高温
+        up_changed = body.up_celsius is not None and float(body.up_celsius) != float(cur["up_celsius"])
         fields = []
         vals = []
-        for k in ("up_celsius", "down_celsius", "cool_seconds", "write_cost", "frozen"):
+        for k in ("down_celsius", "cool_seconds", "write_cost", "frozen"):
             v = getattr(body, k)
             if v is not None:
                 fields.append(f"{k}=?")
                 vals.append(v)
-        if not fields:
-            raise HTTPException(400, "无改动")
-        conn.execute(f"UPDATE rules SET {', '.join(fields)} WHERE id=1", vals)
-        bid = th.active_board_id(conn)
-        th.add_event(conn, bid, "改温规", ",".join(fields))
-        th.refresh_verify(conn, bid)
-        return {"温规": row_dict(th.get_rules(conn))}
+        # 先落其它阈值字段，再走升档阈/听法共用事务，保证收档读到的是新降档阈/冷却秒
+        if fields:
+            conn.execute(f"UPDATE rules SET {', '.join(fields)} WHERE id=1", vals)
+            th.add_event(conn, bid, "改温规", ",".join(fields))
+        # 升档阈/听法走共用事务，保证改规与收档同一拍
+        save = None
+        if up_changed or body.up_rule_voice is not None:
+            new_up = float(body.up_celsius) if body.up_celsius is not None else float(cur["up_celsius"])
+            save = th.save_up_rule(conn, bid, new_up, voice)
+        if save is None:
+            before = th.state_snapshot(conn, bid)
+            th.collect_tier(conn, bid, "改温规")
+            after = th.state_snapshot(conn, bid)
+            th.refresh_verify(conn, bid)
+            return {"温规": row_dict(th.get_rules(conn)), "听法": th.get_voice(conn), "改前": before, "改后": after, "改升档阈": False}
+        return {
+            "温规": row_dict(th.get_rules(conn)),
+            "听法": save["听法"],
+            "改前": save["改前"],
+            "改后": save["改后"],
+            "收档": save["收档"],
+            "改升档阈": up_changed,
+        }
 
 
 @router.get("/烫迹")
@@ -401,4 +430,71 @@ def force_cool():
             "冷却": row_dict(
                 conn.execute("SELECT * FROM cool_state WHERE board_id=?", (bid,)).fetchone()
             ),
+        }
+
+
+class VoiceIn(BaseModel):
+    voice: str
+
+
+class ThrottleIn(BaseModel):
+    # 半截水位：thr 半10 掐在温规保存未确认。>0 表示水位生效、保存不落。
+    thr: int = 0
+    up_celsius: float | None = None
+    up_rule_voice: str | None = None
+
+
+@router.get("/对拍")
+def duipai():
+    """改前/改后四格 + 旁证，供选听法后对拍；进程重开后仍可读拓印。"""
+    with db() as conn:
+        bid = th.active_board_id(conn)
+        report = th.audit_voice(conn, bid)
+        rules = th.get_rules(conn)
+        return {
+            "板芯": bid,
+            "温规": row_dict(rules),
+            "对拍": report,
+        }
+
+
+@router.post("/对拍/半截")
+def half_save(body: ThrottleIn):
+    """模拟温规保存未确认：thr>0 时温规与档位必须同回改前，不得留下新阈数字。
+
+    thr=0 时按所选听法真正保存（等价于 /温规 的升档阈路径）。
+    """
+    with db() as conn:
+        bid = th.active_board_id(conn)
+        cur = th.get_rules(conn)
+        before = th.state_snapshot(conn, bid)
+        voice = body.up_rule_voice or th.get_voice(conn)
+        if voice not in th.VOICES:
+            raise HTTPException(400, "未知听法")
+        if body.thr and body.thr > 0:
+            # 半截：保存未确认，升档阈与档名同回改前（不落库、不动档）
+            after = th.state_snapshot(conn, bid)
+            th.add_event(
+                conn, bid, "半截回滚",
+                f"thr={body.thr}|听法={voice}|升档阈同回={after['升档阈']}|档名同回={after['档名']}",
+            )
+            th.refresh_verify(conn, bid)
+            return {
+                "半截": True,
+                "水位": body.thr,
+                "改前": before,
+                "改后": after,
+                "升档阈同回": after["升档阈"] == before["升档阈"],
+                "档名同回": after["档名"] == before["档名"],
+                "温规": row_dict(th.get_rules(conn)),
+            }
+        if body.up_celsius is None:
+            raise HTTPException(400, "无改升档阈")
+        save = th.save_up_rule(conn, bid, float(body.up_celsius), voice)
+        return {
+            "半截": False,
+            "改前": save["改前"],
+            "改后": save["改后"],
+            "收档": save["收档"],
+            "温规": row_dict(th.get_rules(conn)),
         }

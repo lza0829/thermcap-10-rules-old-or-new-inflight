@@ -64,7 +64,9 @@ def init_schema(conn: sqlite3.Connection) -> None:
           down_celsius REAL NOT NULL,
           cool_seconds INTEGER NOT NULL,
           write_cost INTEGER NOT NULL,
-          frozen TEXT NOT NULL DEFAULT '否'
+          frozen TEXT NOT NULL DEFAULT '否',
+          -- 改升档阈时若冷却未满，档位听谁：'冷却钉档' | '新阈即时'
+          up_rule_voice TEXT NOT NULL DEFAULT '冷却钉档'
         );
         CREATE TABLE IF NOT EXISTS write_log (
           id INTEGER PRIMARY KEY,
@@ -72,6 +74,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
           payload TEXT NOT NULL,
           result TEXT NOT NULL,
           tier_seen TEXT NOT NULL,
+          voice_seen TEXT NOT NULL DEFAULT '',
           budget_after INTEGER,
           at TEXT NOT NULL
         );
@@ -111,5 +114,31 @@ def init_schema(conn: sqlite3.Connection) -> None:
           value TEXT NOT NULL,
           PRIMARY KEY(board_id, key)
         );
+        -- 升档阈改写拓印：每次成功保存升档阈留一行，供改前/改后对拍与重开回读
+        CREATE TABLE IF NOT EXISTS rule_trace (
+          id INTEGER PRIMARY KEY,
+          board_id INTEGER NOT NULL,
+          up_before REAL NOT NULL,
+          up_after REAL NOT NULL,
+          voice TEXT NOT NULL,
+          remain_before INTEGER NOT NULL,
+          remain_after INTEGER NOT NULL,
+          max_c REAL NOT NULL,
+          tier_before TEXT NOT NULL,
+          tier_after TEXT NOT NULL,
+          cool_on TEXT NOT NULL,
+          at TEXT NOT NULL
+        );
         '''
     )
+    # 旧库补列：升档阈听法（幂等）。
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(rules)")}
+    if "up_rule_voice" not in cols:
+        conn.execute(
+            "ALTER TABLE rules ADD COLUMN up_rule_voice TEXT NOT NULL DEFAULT '冷却钉档'"
+        )
+    wcols = {r["name"] for r in conn.execute("PRAGMA table_info(write_log)")}
+    if "voice_seen" not in wcols:
+        conn.execute(
+            "ALTER TABLE write_log ADD COLUMN voice_seen TEXT NOT NULL DEFAULT ''"
+        )

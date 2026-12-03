@@ -5,8 +5,11 @@ const TIERS = ["全速", "降频", "只读", "停写"];
 
 export default function Tier() {
   const [tier, setTier] = useState("");
+  const [report, setReport] = useState(null);
   const [err, setErr] = useState("");
-  const load = () => api("/档位").then((d) => setTier(d.档位)).catch((e) => setErr(String(e.message || e)));
+  const load = () =>
+    Promise.all([api("/档位").then((d) => setTier(d.档位)), api("/对拍").then((d) => setReport(d.对拍))])
+      .catch((e) => setErr(String(e.message || e)));
   useEffect(() => { load(); }, []);
   const setManual = async (t) => {
     setErr("");
@@ -24,7 +27,10 @@ export default function Tier() {
       {err && <div className="err">{err}</div>}
       <div className="card">
         <h2>当前档位</h2>
-        <div className="metric">{tier || "-"}</div>
+        <div className="metric" data-testid="tier">{tier || "-"}</div>
+        <div className="muted" style={{ marginTop: 8 }} data-testid="voice">
+          听法 {report?.听法 ?? "-"} · 冷却剩余 {report?.改后?.剩余秒 ?? "-"}s · 最高 {report?.改后?.最高?.toFixed?.(1) ?? "-"}℃ · 升档阈 {report?.改后?.升档阈 ?? "-"}
+        </div>
       </div>
       <div className="row">
         {TIERS.map((t) => (

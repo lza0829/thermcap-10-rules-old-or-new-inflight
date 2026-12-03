@@ -3,8 +3,12 @@ import { api } from "../api";
 
 export default function Verify() {
   const [data, setData] = useState(null);
+  const [report, setReport] = useState(null);
   const [err, setErr] = useState("");
-  const load = () => api("/烫核").then(setData).catch((e) => setErr(String(e.message || e)));
+  const load = () =>
+    Promise.all([api("/烫核").then(setData), api("/对拍").then((d) => setReport(d.对拍))]).catch(
+      (e) => setErr(String(e.message || e))
+    );
   useEffect(() => { load(); }, []);
   return (
     <div>
@@ -12,9 +16,10 @@ export default function Verify() {
       <p className="lead">探温、档位、预算、冷却投影放在一屏。听册还是听实测，题面再钉。</p>
       {err && <div className="err">{err}</div>}
       <div className="grid">
-        <div className="card"><h2>档位</h2><div className="metric">{data?.档位 ?? "-"}</div></div>
+        <div className="card"><h2>档位</h2><div className="metric" data-testid="tier">{data?.档位 ?? "-"}</div></div>
         <div className="card"><h2>最高℃</h2><div className="metric">{data?.最高?.toFixed?.(1) ?? "-"}</div></div>
         <div className="card"><h2>预算</h2><div className="metric">{data?.预算 ? `${data.预算[0]}/${data.预算[1]}` : "-"}</div></div>
+        <div className="card"><h2>升档阈听法</h2><div className="metric" data-testid="voice">{report?.听法 ?? "-"}</div></div>
       </div>
       <div className="card" style={{ marginTop: 12 }}>
         <h2>投影</h2>
